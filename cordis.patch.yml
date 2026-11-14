@@ -1,0 +1,3 @@
+- insert:
+    - id: offpeak-board
+      name: '@local/offpeak-board'

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Send Off-Peak",
+    "description": "Queue messages during DeepSeek peak pricing and send them automatically in the off-peak window. Supports images, with a queue view and cancel."
+  }
+}
