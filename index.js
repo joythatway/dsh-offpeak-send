@@ -14,6 +14,7 @@
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { boardPaths } from './paths.js'
+import { createScheduleApi } from './schedule-api.js'
 import { isPeak, localAt, offPeakStartAt, peakStartAt } from './window.js'
 
 const nowMs = () => Date.now()
@@ -49,6 +50,14 @@ function describeScheduleError(error) {
       return '排得太密了，请减少同一时间的任务'
     case 'invalid_prompt':
       return '任务内容为空或过长'
+    case 'schedule_not_found':
+      return '这条提醒已经不在了，可能刚被取消'
+    case 'invalid_rule':
+    case 'invalid_input':
+    case 'invalid_request':
+    case 'schedule/input-invalid':
+      // 新旧两代接口都试过还不行，基本就是 Harness 又改了定时服务的调用约定。
+      return `定时服务不认这个请求（${message}）——多半是 Harness 升级改了接口，把这句话发给我我来适配`
     default:
       return `${code}: ${message}`
   }
@@ -61,6 +70,18 @@ export function apply(ctx) {
   const boardFile = boardPaths()
   const outboxDir = join(boardFile.dir, 'outbox')
   cleanupOutbox().catch(() => {})
+
+  // 定时服务的调用约定会随 Harness 升级变化，这一层负责认版本、两边都兼容。
+  const scheduleApi = createScheduleApi({
+    schedule: ctx.schedule,
+    logger: (line) => {
+      try {
+        ctx.logger?.info?.(`[offpeak-board] ${line}`)
+      } catch {
+        // 日志写不进去不影响排队
+      }
+    },
+  })
 
   let chain = Promise.resolve()
   function serial(operation) {
@@ -122,7 +143,7 @@ export function apply(ctx) {
       // 排队要串行：两条同时进来时，后一条必须读到前一条刚占的位。
       const record = await serial(async () => {
         const at = await nextSlot(sessionId, now)
-        return ctx.schedule.create(sessionId, {
+        return scheduleApi.create(sessionId, {
           title: `${COMPOSE_TITLE}${(trimmed || '附件').replace(/\s+/g, ' ').slice(0, 20)}`,
           prompt,
           at: localAt(at),
@@ -151,7 +172,7 @@ export function apply(ctx) {
     const windowStart = offPeakStartAt(now)
     let at = Math.max(windowStart, now + MIN_LEAD_MS)
     try {
-      const records = await ctx.schedule.list({ sessionId })
+      const records = await scheduleApi.list(sessionId)
       const windowEnd = peakStartAt(windowStart) || windowStart + 24 * 60 * 60 * 1000
       let latest = 0
       for (const record of records) {
@@ -179,11 +200,13 @@ export function apply(ctx) {
     if (!sessionId) return { ok: false, error: 'no_session' }
     let records
     try {
-      records = await ctx.schedule.list({ sessionId })
+      records = await scheduleApi.list(sessionId)
     } catch (error) {
       return { ok: false, error: 'list_failed', message: String(error && error.message) }
     }
     const items = (Array.isArray(records) ? records : [])
+      // 新版列表是 Host 全量，别把已经跑完/暂停的任务算进队列。
+      .filter((record) => !record || record.status === undefined || record.status === 'active')
       .filter((record) => record && typeof record.title === 'string' && record.title.startsWith(COMPOSE_TITLE))
       .map((record) => {
         const prompt = String(record.prompt || '')
@@ -205,15 +228,18 @@ export function apply(ctx) {
     if (!sessionId || !id) return { ok: false, error: 'bad_request' }
     let bundle = null
     try {
-      const records = await ctx.schedule.list({ sessionId })
+      const records = await scheduleApi.list(sessionId)
       const record = (Array.isArray(records) ? records : []).find((entry) => entry && entry.id === id)
       if (record) bundle = bundleOf(record.prompt)
     } catch {
       // 读不到就去删，删失败会如实返回
     }
     try {
-      const result = await ctx.schedule.delete({ sessionId, id })
+      const result = await scheduleApi.remove(sessionId, id)
       if (bundle) await discardBundle(bundle)
+      if (result && result.code === 'schedule_not_found') {
+        return { ok: false, error: 'not_found', message: '这条提醒已经不在了' }
+      }
       return { ok: true, deleted: Boolean(result && result.deleted) }
     } catch (error) {
       return { ok: false, error: 'delete_failed', message: String(error && error.message) }

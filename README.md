@@ -102,13 +102,14 @@ gh repo clone joythatway/dsh-offpeak-send ~/Desktop/dsh-offpeak-send
 ## 目录结构
 
 ```
-index.js       宿主半：峰谷窗口计算、调 schedule、同源路由、附件落盘
-client.js      界面半：输入框开关、队列入口、排队浮层
-window.js      峰谷时段纯函数（可独立测试）
-holidays.js    中国法定节假日表（2026–2027）
-paths.js       本地数据目录
-test/          window.js 的时间窗自测
-locale/        插件在 Plugin Manager 里的标题与描述
+index.js         宿主半：峰谷窗口计算、调 schedule、同源路由、附件落盘
+client.js        界面半：输入框开关、队列入口、排队浮层
+schedule-api.js  schedule 服务的两代接口兼容层
+window.js        峰谷时段纯函数（可独立测试）
+holidays.js      中国法定节假日表（2026–2027）
+paths.js         本地数据目录
+test/            window.js 与 schedule-api.js 的自测
+locale/          插件在 Plugin Manager 里的标题与描述
 ```
 
 ## 数据存放
@@ -122,14 +123,30 @@ locale/        插件在 Plugin Manager 里的标题与描述
 ## 开发
 
 ```bash
-node test/window-test.mjs   # 17 条时间窗断言
+node test/window-test.mjs        # 17 条时间窗断言
+node test/schedule-api-test.mjs  # 27 条 schedule 接口兼容断言
 node --check index.js && node --check client.js
 ```
+
+### 跟着 Harness 升级走
+
+Harness 在 2026-11 的版本里换了 `schedule` 服务的调用约定：
+
+| | 改版前 | 改版后 |
+|---|---|---|
+| 新建 | `create(sessionId, { title, prompt, at })` | `create({ title, prompt, timing, target })` |
+| 列表 | `list({ sessionId })` → 数组 | `list({ limit, offset })` → `{ items, total }` |
+| 取消 | `delete({ sessionId, id })` | `edit({ id, action: 'delete' })` |
+
+`schedule-api.js` 不猜版本号，只看返回的形状：先按新版试，只有错误是**参数形状不对**（`invalid_rule`、`TypeError`）才退回旧版；真正的业务错误（时间不在未来、目标是子代理会话）原样抛给用户，绝不重试、绝不吞成「已排队」。认出来的那一代会被记住，之后的调用不再先失败一次。
+
+Harness 以后再改接口，插件会弹出「定时服务不认这个请求（原因）——多半是 Harness 升级改了接口」而不是静默失排；补一层映射通常就是几十行。
 
 ## 已知限制
 
 - **Harness 必须在运行**。调度依赖宿主进程内的定时器，机器睡眠或应用退出就不会执行。
 - **拦截依赖 DOM 结构**。插件靠「往上找包含编辑器的容器」和发送键的 `aria-label` 定位，Harness 改版后可能失效；失效的表现是**照常立即发送**，不会丢内容。
+- **定时接口跟着 Harness 走**。`schedule` 服务的调用约定在 2026-11 的版本里整体换过一代，插件用 `schedule-api.js` 同时兼容两代；再遇到第三次改版会明确报错，不会静默排队失败。
 - **带图消息到点是「文字 + 附件路径」**，由 agent 读图，不是原生图片消息（聊天记录里没有缩略图）。
 - 最多 12 张图；节假日表只覆盖 2026–2027，其他年份退化为「只看星期几」。
 - 本地路由注册在 `webServer` 上，不经过 `dsh web` 的 token 鉴权，仅适合 Harness 绑回环地址的本机使用。

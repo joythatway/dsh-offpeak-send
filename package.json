@@ -1,6 +1,6 @@
 {
   "name": "@local/offpeak-board",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "谷价时发送：峰价时把消息排进队列，到 DeepSeek 空闲时段自动发送。",
   "type": "module",
@@ -14,6 +14,7 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
+    "schedule-api.js",
     "window.js",
     "holidays.js",
     "paths.js",
