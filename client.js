@@ -76,18 +76,30 @@ window.__ModuleLoader__.load({
         border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary);
         transition: color .12s ease; }
       .opb-queue:hover, .opb-queue.open { color: var(--dsw-alias-label-primary); }
-      .opb-count { min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px; box-sizing: border-box;
-        background: currentColor; color: var(--dsw-alias-bg-base); font-size: 9.5px; font-weight: 600;
+      .opb-queue:focus { outline: none; }
+      .opb-queue:focus-visible { outline: 1.5px solid var(--dsw-alias-label-primary); outline-offset: 1px; }
+      /* 徽章底走 currentColor 的淡色：直接 background:currentColor + color:bg-base 会让
+         background 拿到 bg-base（近黑），数字也跟着变黑，最后只剩一个黑点。 */
+      .opb-count { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; box-sizing: border-box;
+        background: var(--dsw-alias-bg-layer-2);
+        background: color-mix(in srgb, currentColor 16%, transparent);
+        color: inherit; font-size: 9.5px; font-weight: 600; line-height: 1;
         display: inline-flex; align-items: center; justify-content: center; }
-      .opb-qpanel { position: fixed; z-index: 2147483000; width: 276px; max-height: 296px; overflow-y: auto;
-        box-sizing: border-box; padding: 4px 8px 6px; border-radius: 8px; pointer-events: auto;
-        background: var(--dsw-alias-bg-overlay); border: 1px solid var(--dsw-alias-border-l1); }
+      /* 浮层照 Harness 自己的浮层配方：bg-layer-2 + lv3 投影 + radius-lg。
+         bg-overlay 是给色块/选项用的中间灰（暗色下 #61666b），铺成一整块像一块突兀的板子。 */
+      .opb-qpanel { position: fixed; z-index: 2147483000; width: 264px; max-height: 300px; overflow-y: auto;
+        box-sizing: border-box; padding: 5px 10px 7px; border-radius: var(--dsw-radius-lg, 12px);
+        pointer-events: auto; color: var(--dsw-alias-label-primary);
+        background: var(--dsw-alias-bg-layer-2);
+        border: 1px solid var(--dsw-alias-border-l2);
+        box-shadow: var(--dsw-shadow-lv3, 0 12px 32px rgb(0 0 0 / 0.18)); }
       .opb-qhead { display: flex; align-items: center; justify-content: space-between; gap: 8px;
         padding: 3px 0 4px; font-size: 11px; line-height: 1.4; color: var(--dsw-alias-label-secondary); }
       .opb-qclose { flex: none; width: 18px; height: 18px; display: inline-flex; align-items: center;
         justify-content: center; border: 0; border-radius: 4px; background: transparent; cursor: pointer;
         padding: 0; font-family: inherit; font-size: 11px; line-height: 1; color: var(--dsw-alias-label-secondary); }
-      .opb-qclose:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+      .opb-qclose:hover { background: color-mix(in srgb, currentColor 12%, transparent);
+        color: var(--dsw-alias-label-primary); }
       .opb-qrow { padding: 6px 0; border-top: 1px solid var(--dsw-alias-border-l1); }
       .opb-qtext { font-size: 12px; line-height: 1.45; color: var(--dsw-alias-label-primary);
         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -97,7 +109,8 @@ window.__ModuleLoader__.load({
       .opb-qcancel { margin-left: auto; border: 0; background: transparent; cursor: pointer; padding: 1px 4px;
         border-radius: 4px; font-family: inherit; font-size: 10.5px; line-height: 1.5;
         color: var(--dsw-alias-label-secondary); }
-      .opb-qcancel:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary); background: var(--dsw-alias-bg-layer-2); }
+      .opb-qcancel:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary);
+        background: color-mix(in srgb, currentColor 12%, transparent); }
       .opb-qcancel:disabled { opacity: .45; cursor: default; }
       .opb-qempty { padding: 5px 0 4px; font-size: 11.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
       .opb-qerr { padding: 2px 0; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-state-error-primary); }
@@ -167,6 +180,16 @@ window.__ModuleLoader__.load({
       } catch {
         // 隐私模式或配额满：写不进去就只在本次挂载内有效
       }
+    }
+
+    /**
+     * 鼠标点完把焦点交回去。插槽外层对 focus-within 画的那圈描边尺寸比按钮大一圈，
+     * 看起来像输入框旁边又多了一个按钮——键盘操作（detail 为 0）仍然保留焦点圈。
+     */
+    function dropPointerFocus(event) {
+      if (!event || typeof event.detail !== 'number' || event.detail <= 0) return
+      const node = event.currentTarget
+      if (node && typeof node.blur === 'function') node.blur()
     }
 
     function draftText(value) {
@@ -286,7 +309,7 @@ window.__ModuleLoader__.load({
           sessionId,
           anchorEl: queueRef.current,
           anchor: rect
-            ? { left: Math.min(rect.left, window.innerWidth - 292), bottom: window.innerHeight - rect.top + 8 }
+            ? { left: Math.min(rect.left, window.innerWidth - 280), bottom: window.innerHeight - rect.top + 8 }
             : null,
         })
         refreshQueue(sessionId)
@@ -441,7 +464,10 @@ window.__ModuleLoader__.load({
           'aria-label': t('send.label', '谷价时发送'),
           className: classes,
           title: hint,
-          onClick: toggleArmed,
+          onClick: (event) => {
+            dropPointerFocus(event)
+            toggleArmed()
+          },
         },
           h('span', { className: 'opb-switch-track' }, h('span', { className: 'opb-switch-knob' })),
           h('span', { style: { maxWidth: 230, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
@@ -453,7 +479,10 @@ window.__ModuleLoader__.load({
           className: `opb-queue${queue.open ? ' open' : ''}`,
           title: count > 0 ? `${count} 条消息等谷价发送` : '查看排队中的消息',
           'aria-label': '查看排队中的消息',
-          onClick: toggleQueue,
+          onClick: (event) => {
+            dropPointerFocus(event)
+            toggleQueue()
+          },
         },
           h(QueueGlyph),
           count > 0 ? h('span', { className: 'opb-count' }, count > 99 ? '99+' : String(count)) : null,
