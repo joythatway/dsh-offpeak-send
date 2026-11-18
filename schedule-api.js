@@ -178,6 +178,23 @@ export function createScheduleApi(options = {}) {
       )
     },
 
+    /** 改一条定时任务的投递内容（「补充」用）；返回 { updated, code }。 */
+    update(sessionId, id, prompt) {
+      return attempt(
+        async () => {
+          const result = await schedule.edit({ id, action: 'update', patch: { prompt } }, sessionId)
+          if (!isRecord(result)) throw new BadResponse('schedule.edit did not return a task entry')
+          if (typeof result.code === 'string') return { updated: false, code: result.code }
+          if (typeof result.id !== 'string') throw new BadResponse('schedule.edit did not return a task entry')
+          return { updated: true, code: undefined }
+        },
+        async () => {
+          // 旧版没有可靠的「改内容」入口，直接报不认，让上层退化成新建一条
+          throw new TypeError('schedule edit is not available on this schedule api')
+        },
+      )
+    },
+
     /** 删掉一条定时任务；返回 { deleted, code }，任务本来就不在了是正常结果而不是异常。 */
     remove(sessionId, id) {
       return attempt(

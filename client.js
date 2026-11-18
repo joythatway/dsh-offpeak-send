@@ -80,6 +80,14 @@ window.__ModuleLoader__.load({
       .opb-queue:focus-visible { outline: 1.5px solid var(--dsw-alias-label-primary); outline-offset: 1px; }
       /* 徽章底走 currentColor 的淡色：直接 background:currentColor + color:bg-base 会让
          background 拿到 bg-base（近黑），数字也跟着变黑，最后只剩一个黑点。 */
+      .opb-append { height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent;
+        font-family: inherit; font-size: 11px; line-height: 1; white-space: nowrap; cursor: pointer;
+        color: var(--dsw-alias-label-secondary); transition: color .12s ease, background .12s ease; }
+      .opb-append:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
+      .opb-append.on { color: var(--dsw-alias-label-primary);
+        background: color-mix(in srgb, currentColor 14%, transparent); }
+      .opb-append:focus { outline: none; }
+      .opb-append:focus-visible { outline: 1.5px solid var(--dsw-alias-label-primary); outline-offset: 1px; }
       .opb-count { min-width: 15px; height: 15px; padding: 0 4px; border-radius: 999px; box-sizing: border-box;
         background: var(--dsw-alias-bg-layer-2);
         background: color-mix(in srgb, currentColor 16%, transparent);
@@ -289,6 +297,8 @@ window.__ModuleLoader__.load({
 
       const [armed, setArmed] = useState(() => readArmed(sessionId))
       const [flash, setFlash] = useState(null)
+      // 「补充」模式：下一条不新建任务，而是追加到最近一条排队任务里（同一条会话）
+      const [appendMode, setAppendMode] = useState(false)
       const rootRef = useRef(null)
       const queueRef = useRef(null)
       const armedSession = useRef(sessionId)
@@ -308,6 +318,7 @@ window.__ModuleLoader__.load({
 
       // 队列条数：切会话时重读，之后每 20 秒问一次宿主（页面不可见时跳过）。
       useEffect(() => {
+        setAppendMode(false)
         queueStore.patch({ sessionId, items: [], error: '', open: false })
         refreshQueue(sessionId)
         const timer = setInterval(() => {
@@ -315,6 +326,10 @@ window.__ModuleLoader__.load({
         }, 20000)
         return () => clearInterval(timer)
       }, [sessionId])
+
+      useEffect(() => {
+        if (queue.items.length === 0) setAppendMode(false)
+      }, [queue.items.length])
 
       const toggleQueue = () => {
         if (queue.open) {
@@ -335,7 +350,11 @@ window.__ModuleLoader__.load({
 
       // 监听器只挂一次，必须从 ref 读最新状态，否则拿到的是首次渲染的闭包。
       const live = useRef({})
-      live.current = { armed, draft, attachmentCount, inputPhase, sessionId, blank, cwd }
+      const latestTask = queue.items.length > 0 ? queue.items[queue.items.length - 1] : null
+      const appendTarget = appendMode && latestTask
+        ? { id: latestTask.id, preview: String(latestTask.preview || '').slice(0, 12) || '上一条' }
+        : null
+      live.current = { armed, draft, attachmentCount, inputPhase, sessionId, blank, cwd, appendTarget }
 
       useEffect(() => {
         if (!flash) return undefined
@@ -370,15 +389,30 @@ window.__ModuleLoader__.load({
         }
 
         try {
-          const result = await api('/send', {
-            sessionId: live.current.sessionId,
-            text,
-            images,
-            newSession: live.current.blank === true,
-            cwd: live.current.cwd || '',
-          })
+          let appendTarget = live.current.appendTarget
+          let result = appendTarget
+            ? await api('/append', {
+                sessionId: live.current.sessionId,
+                id: appendTarget.id,
+                text,
+                images,
+              })
+            : null
+          // 上一条已经投递/被取消了：别把用户卡住，退回「新建一条」
+          if (appendTarget && result && (result.error === 'not_found' || result.error === 'not_active')) {
+            appendTarget = null
+          }
+          if (appendTarget === null) {
+            result = await api('/send', {
+              sessionId: live.current.sessionId,
+              text,
+              images,
+              newSession: live.current.blank === true,
+              cwd: live.current.cwd || '',
+            })
+          }
           if (!result || result.ok !== true) {
-            throw new Error((result && (result.message || result.error)) || '排队失败')
+            throw new Error((result && (result.message || result.error)) || (appendTarget ? '补充失败' : '排队失败'))
           }
 
           // 现在就是谷价：没什么可等的，直接走原生发送。
@@ -407,6 +441,12 @@ window.__ModuleLoader__.load({
             } catch {
               // 附件留着只是碍眼，提醒已经排好
             }
+          }
+          setAppendMode(false)
+          if (appendTarget) {
+            setFlash({ kind: 'ok', text: `已补充到「${appendTarget.preview}」` })
+            refreshQueue(live.current.sessionId)
+            return
           }
           const at = Date.parse(result.scheduledAt)
           const suffix = expectedImages > 0 ? `（含 ${expectedImages} 张图）` : ''
@@ -519,6 +559,20 @@ window.__ModuleLoader__.load({
           h(QueueGlyph),
           count > 0 ? h('span', { className: 'opb-count' }, count > 99 ? '99+' : String(count)) : null,
         ),
+        // 有排队任务时才出现：下一条是「另开一条」，还是「补充到上一条」
+        count > 0 ? h('button', {
+          key: 'append',
+          type: 'button',
+          className: `opb-append${appendMode ? ' on' : ''}`,
+          'aria-pressed': appendMode,
+          title: appendMode
+            ? '下一条会补充到上一条排队任务（同一条会话）— 再点一下改回另开一条'
+            : '下一条补充到上一条排队任务（同一条会话）',
+          onClick: (event) => {
+            dropPointerFocus(event)
+            setAppendMode((value) => !value)
+          },
+        }, '补充') : null,
       )
     }
 
@@ -651,6 +705,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'opb-qmeta' },
                   h('span', null, `排到 ${when}`),
                   item.newSession ? h('span', null, '新会话') : null,
+                  item.amended ? h('span', null, '已补充') : null,
                   item.attachments ? h('span', null, '含附件') : null,
                   h('button', {
                     type: 'button',

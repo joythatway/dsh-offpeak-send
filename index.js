@@ -126,18 +126,8 @@ export function apply(ctx) {
       return { ok: true, immediate: true }
     }
 
-    // 先把图片过一遍宿主自己的校验，别等到半夜投递时才失败。
-    for (const image of list) {
-      try {
-        await ctx.attachments.validateImage({
-          data: Buffer.from(image.data, 'base64'),
-          mediaType: image.mediaType,
-        })
-      } catch (error) {
-        const reason = error && error.code ? error.code : 'invalid'
-        return { ok: false, error: 'image_rejected', message: `附件被拒绝：${reason}` }
-      }
-    }
+    const rejected = await checkImages(list)
+    if (rejected) return rejected
 
     const bundleId = `ob_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     let files = []
@@ -183,6 +173,89 @@ export function apply(ctx) {
       await discardBundle(bundleId)
       return { ok: false, error: 'schedule_rejected', message: describeScheduleError(error) }
     }
+  }
+
+  /**
+   * 「补充」：把这条消息追加进一条已经排好的任务，到点作为同一条消息投递。
+   * 这样用户在空白新会话里先写 A、再补 B，A+B 会落在同一个新会话里，
+   * 不用等谷价真的投递完再手动发 B。
+   */
+  async function appendLater(sessionId, id, text, images) {
+    const trimmed = String(text || '').trim()
+    const supplied = Array.isArray(images) ? images : []
+    const list = supplied.filter(isImagePart)
+    if (!sessionId || !id) return { ok: false, error: 'bad_request' }
+    if (list.length !== supplied.length) return { ok: false, error: 'bad_image_part', message: '有附件格式无法识别' }
+    if (list.length > MAX_IMAGES) return { ok: false, error: 'too_many_images', message: `一次最多 ${MAX_IMAGES} 张` }
+    if (!trimmed && list.length === 0) return { ok: false, error: 'empty' }
+    if (trimmed.length > 8000) return { ok: false, error: 'too_long' }
+
+    const rejected = await checkImages(list)
+    if (rejected) return rejected
+
+    const now = nowMs()
+    const bundleId = `ob_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    let files = []
+    if (list.length > 0) {
+      try {
+        files = await persistImages(bundleId, list)
+      } catch (error) {
+        return { ok: false, error: 'image_store_failed', message: String(error && error.message) }
+      }
+    }
+
+    try {
+      const records = await scheduleApi.list(sessionId)
+      const record = records.find((entry) => entry && entry.id === id)
+      if (!record) {
+        await discardBundle(bundleId)
+        return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
+      }
+      if (record.status && record.status !== 'active') {
+        await discardBundle(bundleId)
+        return { ok: false, error: 'not_active', message: '这条排队任务已经不在排队中了' }
+      }
+      const prompt = amendedPrompt(String(record.prompt || ''), trimmed, files)
+      const outcome = await serial(() => scheduleApi.update(sessionId, id, prompt))
+      if (!outcome || outcome.updated !== true) {
+        await discardBundle(bundleId)
+        return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
+      }
+      return { ok: true, scheduleId: id, attachmentCount: files.length }
+    } catch (error) {
+      await discardBundle(bundleId)
+      return { ok: false, error: 'append_failed', message: describeScheduleError(error) }
+    }
+  }
+
+  /** 校验图片（宿主自己的规则），失败时返回错误对象，成功返回 null。 */
+  async function checkImages(list) {
+    for (const image of list) {
+      try {
+        await ctx.attachments.validateImage({
+          data: Buffer.from(image.data, 'base64'),
+          mediaType: image.mediaType,
+        })
+      } catch (error) {
+        const reason = error && error.code ? error.code : 'invalid'
+        return { ok: false, error: 'image_rejected', message: `附件被拒绝：${reason}` }
+      }
+    }
+    return null
+  }
+
+  /** 把「补充」拼进原投递内容：原话在前，补充在后，附件路径各归各的。 */
+  function amendedPrompt(previous, text, files) {
+    const body = text || '（这条消息只有附件，没有文字）'
+    const parts = [previous, '', '用户补充：', body]
+    if (files.length > 0) {
+      parts.push(
+        '',
+        `补充里还带了 ${files.length} 个附件，已保存到本机。回答前先用 read_image 逐个看：`,
+        ...files.map((file) => `- ${file}`),
+      )
+    }
+    return parts.join('\n')
   }
 
   /**
@@ -241,6 +314,8 @@ export function apply(ctx) {
           attachments: prompt.includes('个附件'),
           // 到点新建会话的任务：面板上标出来，用户知道它会长成一条新对话
           newSession: Boolean(record.target && record.target.kind === 'new_once'),
+          // 被「补充」过的任务：面板上标一下，免得以为内容丢了
+          amended: prompt.includes('用户补充：'),
         }
       })
       .sort((a, b) => a.at - b.at)
@@ -405,6 +480,9 @@ export function apply(ctx) {
             newSession: body.newSession,
             cwd: body.cwd,
           }))
+          return
+        case '/append':
+          send(res, 200, await appendLater(body.sessionId, String(body.id || ''), body.text, body.images))
           return
         case '/cancel':
           send(res, 200, await cancelQueued(body.sessionId, String(body.id || '')))

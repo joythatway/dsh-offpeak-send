@@ -167,6 +167,51 @@ Date.now = () => PEAK
   check('会话不存在：回包标了 newSession', result.newSession, true)
 }
 
+// 「补充」：把新消息追加进一条已排好的任务，而不是另建一条
+Date.now = () => PEAK
+{
+  const edits = []
+  const schedule = {
+    async create() { throw new Error('补充不应该新建任务') },
+    async list() {
+      return {
+        items: [{
+          id: 'schedule-1',
+          title: '谷价发送 · 任务A',
+          prompt: '任务A',
+          scheduledAt: '2026-11-19T04:00:00.000Z',
+          target: { kind: 'new_once', sessionId: 'session-reserved' },
+          involvedSessionIds: ['session-blank'],
+          status: 'active',
+        }],
+        shown: 1, total: 1, limit: 200, offset: 0,
+      }
+    },
+    async edit(request) {
+      edits.push(request)
+      return { id: request.id, kind: 'at', title: '谷价发送 · 任务A', prompt: request.patch.prompt, scheduledAt: '2026-11-19T04:00:00.000Z' }
+    },
+  }
+  let handler = null
+  apply({
+    schedule,
+    attachments: { async validateImage() {} },
+    logger: { info() {}, warn() {}, error() {} },
+    webServer: { register(options) { handler = options.register ? options.handler : options.handler; return () => {} } },
+    effect(factory) { factory(); return () => {} },
+  })
+  const result = await post(handler, '/append', { sessionId: 'session-blank', id: 'schedule-1', text: '补充：要用中文回答' })
+  check('补充：成功', result.ok, true)
+  check('补充：没有新建任务', result.scheduleId, 'schedule-1')
+  check('补充：走的是改内容', edits.length, 1)
+  check('补充：动作是 update', edits[0].action, 'update')
+  check('补充：原话保留在前', edits[0].patch.prompt.startsWith('任务A'), true)
+  check('补充：补充内容拼在后面', edits[0].patch.prompt.includes('用户补充：\n补充：要用中文回答'), true)
+
+  const missing = await post(handler, '/append', { sessionId: 'session-blank', id: 'schedule-404', text: '补充' })
+  check('补充：任务不存在时报 not_found', missing.error, 'not_found')
+}
+
 // ---------------------------------------------------------------- 谷价时段
 
 Date.now = () => VALLEY

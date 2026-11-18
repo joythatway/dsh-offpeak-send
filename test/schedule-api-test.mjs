@@ -64,6 +64,7 @@ function v2Service(options = {}) {
         rows.splice(index, 1)
         return { id: request.id, deleted: true }
       }
+      rows[index] = { ...rows[index], ...request.patch }
       return rows[index]
     },
   }
@@ -156,6 +157,14 @@ check('null 不算形状错', isShapeError(null), false)
   const api = createScheduleApi({ schedule: service })
   check('新版 remove 成功', await api.remove('sess-A', 'a'), { deleted: true, code: undefined })
   check('新版 remove 不存在的返回 not_found', (await api.remove('sess-A', 'a')).code, 'schedule_not_found')
+}
+
+{
+  const service = v2Service({ rows: [{ id: 'a', title: '谷价发送 · A', prompt: 'A', scheduledAt: '2026-11-12T04:00:00.000Z', target: { kind: 'session', sessionId: 'sess-A' }, involvedSessionIds: ['sess-A'] }] })
+  const api = createScheduleApi({ schedule: service })
+  check('新版 update 成功', await api.update('sess-A', 'a', 'A 补充'), { updated: true, code: undefined })
+  check('新版 update 改的是 prompt', service.rows[0].prompt, 'A 补充')
+  check('新版 update 找不到时回 code', (await api.update('sess-A', 'zz', 'x')).code, 'schedule_not_found')
 }
 
 // ---------------------------------------------------------------- 旧版
