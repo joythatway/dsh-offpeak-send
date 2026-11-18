@@ -258,11 +258,29 @@ window.__ModuleLoader__.load({
       if (!props || typeof props.useInput !== 'function' || !props.inputActions || !props.sessionId) {
         return null
       }
-      return h(OffPeakSwitchInner, props)
+      return h(OffPeakSwitchScoped, props)
+    }
+
+    /**
+     * 会话行（blank / cwd）。空白会话在 Harness 里点「新会话」会复用同一个，
+     * 所以这种会话排队时要让 Host 到点新建会话，用户才真的得到一条新对话。
+     * slot 一定会给 useSessions；万一没给就退化成投递到当前会话。
+     */
+    function OffPeakSwitchScoped(props) {
+      // 只用第一次拿到的 hook，保证 hook 调用顺序前后一致
+      const hookRef = useRef(props.useSessions)
+      const useSessions = typeof hookRef.current === 'function' ? hookRef.current : null
+      const row = useSessions
+        ? useSessions((state) => (state && state.byId ? state.byId[props.sessionId] : undefined))
+        : undefined
+      return h(OffPeakSwitchInner, { ...props, sessionRow: row })
     }
 
     function OffPeakSwitchInner(props) {
       const { useInput, inputActions, sessionId } = props
+      const sessionRow = props.sessionRow
+      const blank = Boolean(sessionRow && sessionRow.blank)
+      const cwd = sessionRow && typeof sessionRow.cwd === 'string' ? sessionRow.cwd : ''
       const draft = useInput((state) => (state ? state.draft : undefined))
       const attachmentCount = useInput((state) => (
         state && Array.isArray(state.attachmentIds) ? state.attachmentIds.length : 0
@@ -317,7 +335,7 @@ window.__ModuleLoader__.load({
 
       // 监听器只挂一次，必须从 ref 读最新状态，否则拿到的是首次渲染的闭包。
       const live = useRef({})
-      live.current = { armed, draft, attachmentCount, inputPhase, sessionId }
+      live.current = { armed, draft, attachmentCount, inputPhase, sessionId, blank, cwd }
 
       useEffect(() => {
         if (!flash) return undefined
@@ -352,7 +370,13 @@ window.__ModuleLoader__.load({
         }
 
         try {
-          const result = await api('/send', { sessionId: live.current.sessionId, text, images })
+          const result = await api('/send', {
+            sessionId: live.current.sessionId,
+            text,
+            images,
+            newSession: live.current.blank === true,
+            cwd: live.current.cwd || '',
+          })
           if (!result || result.ok !== true) {
             throw new Error((result && (result.message || result.error)) || '排队失败')
           }
@@ -386,7 +410,9 @@ window.__ModuleLoader__.load({
           }
           const at = Date.parse(result.scheduledAt)
           const suffix = expectedImages > 0 ? `（含 ${expectedImages} 张图）` : ''
-          setFlash({ kind: 'ok', text: `已排到 ${Number.isNaN(at) ? result.scheduledAt : fmtClock(at)}${suffix}` })
+          // 宿主可能在排队时把目标改判成「到点新建会话」，以它回的为准
+          const mode = result.newSession === true ? ' · 到点新建会话' : ''
+          setFlash({ kind: 'ok', text: `已排到 ${Number.isNaN(at) ? result.scheduledAt : fmtClock(at)}${suffix}${mode}` })
         } catch (err) {
           try {
             inputActions.setDraft(text)
@@ -441,9 +467,15 @@ window.__ModuleLoader__.load({
       }, [defer])
 
       const label = flash ? flash.text : t('send.label', '谷价时发送')
+      // 空白会话（还没开始过任何一轮）在 Harness 里点「新会话」会回到同一个会话，
+      // 所以这里的提示要说清楚：排队后到点会新建一条对话，不必再点新会话。
       const hint = armed
-        ? t('send.hintOn', '已开启：回车 / 发送键会改为排到谷价窗口（/ 命令仍立即发送）')
-        : t('send.hint', '开启后，回车发送会改为排到谷价窗口')
+        ? blank
+          ? '已开启：这个会话还是空的，消息会排到谷价，到点自动新建一条对话发送'
+          : t('send.hintOn', '已开启：回车 / 发送键会改为排到谷价窗口（/ 命令仍立即发送）')
+        : blank
+          ? '开启后：这个空会话里的消息会排到谷价，到点自动新建一条对话发送'
+          : t('send.hint', '开启后，回车发送会改为排到谷价窗口')
 
       const classes = [
         'opb-switch',

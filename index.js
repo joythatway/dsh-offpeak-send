@@ -38,6 +38,12 @@ function scheduleErrorCode(error) {
   return typeof code === 'string' ? code : 'schedule_failed'
 }
 
+/** Host 拒绝「投递到一个还不存在的会话」时的那条错误。 */
+function isMissingSession(error) {
+  const message = error && typeof error.message === 'string' ? error.message : ''
+  return /target Session .* does not exist/i.test(message)
+}
+
 function describeScheduleError(error) {
   const code = scheduleErrorCode(error)
   const message = error && typeof error.message === 'string' ? error.message : String(error)
@@ -97,8 +103,13 @@ export function apply(ctx) {
    * 带附件时：schedule 只能投递纯文本，所以先把图片校验并落盘到 outbox，
    * 投递的 prompt 里给出文件路径，到点由 agent 用 read_image 自己看图。
    */
-  async function sendLater(sessionId, text, images) {
+  async function sendLater(sessionId, text, images, options = {}) {
     const trimmed = String(text || '').trim()
+    // 空白会话（还没开始过任何一轮）在 Harness 里点「新会话」会被复用，
+    // 也就是说用户没法「再新开一个」。所以这种会话排队时改成到点新建会话，
+    // 每条任务各自落进一个新对话。
+    let fresh = options.newSession === true
+    const cwd = typeof options.cwd === 'string' && options.cwd ? options.cwd : ''
     const supplied = Array.isArray(images) ? images : []
     const list = supplied.filter(isImagePart)
 
@@ -138,20 +149,31 @@ export function apply(ctx) {
       }
     }
 
-    const prompt = buildComposePrompt(trimmed, files)
+    const title = `${COMPOSE_TITLE}${(trimmed || '附件').replace(/\s+/g, ' ').slice(0, 20)}`
+    const newSessionTarget = () => ({ kind: 'new_once', create: cwd ? { cwd } : {} })
+    // 排队要串行：两条同时进来时，后一条必须读到前一条刚占的位。
+    const createTask = (target) => serial(async () => {
+      const at = await nextSlot(sessionId, now)
+      const spec = { title, prompt: buildComposePrompt(trimmed, files, fresh), at: localAt(at) }
+      if (target) spec.target = target
+      return scheduleApi.create(sessionId, spec)
+    })
+
     try {
-      // 排队要串行：两条同时进来时，后一条必须读到前一条刚占的位。
-      const record = await serial(async () => {
-        const at = await nextSlot(sessionId, now)
-        return scheduleApi.create(sessionId, {
-          title: `${COMPOSE_TITLE}${(trimmed || '附件').replace(/\s+/g, ' ').slice(0, 20)}`,
-          prompt,
-          at: localAt(at),
-        })
-      })
+      let record
+      try {
+        record = await createTask(fresh ? newSessionTarget() : undefined)
+      } catch (error) {
+        // 会话还没落盘（刚打开的空白会话、或会话列表还没加载到）时，Host 会拒绝
+        // 投递到它。改成到点新建会话，任务照样排上，用户拿到的是一条新对话。
+        if (fresh || !isMissingSession(error)) throw error
+        fresh = true
+        record = await createTask(newSessionTarget())
+      }
       return {
         ok: true,
         immediate: false,
+        newSession: fresh,
         scheduledAt: record.scheduledAt,
         scheduleId: record.id,
         scheduleSessionId: sessionId,
@@ -282,9 +304,22 @@ export function apply(ctx) {
     }
   }
 
-  /** 投递时给 agent 的 prompt：原话 + 附件路径。 */
-  function buildComposePrompt(text, files) {
+  /**
+   * 投递时给 agent 的 prompt：原话 + 附件路径。
+   * 到点要新建会话时，Harness 会拿这第一句话当会话标题，所以不再加「【谷价发送】」
+   * 前缀，原话直接送进去，新会话看起来才像用户自己开的。
+   */
+  function buildComposePrompt(text, files, fresh = false) {
     const body = text || '（这条消息只有附件，没有文字）'
+    if (fresh) {
+      if (files.length === 0) return body
+      return [
+        body,
+        '',
+        `这条消息带了 ${files.length} 个附件，已保存到本机。回答前先用 read_image 逐个看：`,
+        ...files.map((file) => `- ${file}`),
+      ].join('\n')
+    }
     if (files.length === 0) return body
     return [
       '【谷价发送】用户在峰价时段留下这条消息，现在到达谷价时段，原样送达：',
@@ -364,7 +399,10 @@ export function apply(ctx) {
       const body = await readJson(req)
       switch (route) {
         case '/send':
-          send(res, 200, await sendLater(body.sessionId, body.text, body.images))
+          send(res, 200, await sendLater(body.sessionId, body.text, body.images, {
+            newSession: body.newSession,
+            cwd: body.cwd,
+          }))
           return
         case '/cancel':
           send(res, 200, await cancelQueued(body.sessionId, String(body.id || '')))

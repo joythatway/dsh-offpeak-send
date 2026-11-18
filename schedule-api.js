@@ -25,13 +25,22 @@ const SHAPE_CODES = new Set([
   'schedule_input_invalid',
 ])
 
-/** 形状不对的样子：参数校验失败、方法不存在、把对象当字符串用。 */
-export function isShapeError(error) {
+/**
+ * 决定性地说明「这一代接口不认这种调用」：类型错、方法不存在、参数结构不符。
+ * 业务拒绝（时间不在未来、目标会话不存在）不算。
+ */
+export function isSignatureError(error) {
   if (!error || typeof error !== 'object') return false
   if (error instanceof TypeError) return true
-  if (typeof error.code === 'string' && SHAPE_CODES.has(error.code)) return true
   const message = typeof error.message === 'string' ? error.message : ''
   return /must contain exactly|is not a function|Cannot read|Cannot destructure/i.test(message)
+}
+
+/** 形状不对的样子：结构性错误，或者参数校验失败。 */
+export function isShapeError(error) {
+  if (!error || typeof error !== 'object') return false
+  if (isSignatureError(error)) return true
+  return typeof error.code === 'string' && SHAPE_CODES.has(error.code)
 }
 
 /**
@@ -84,6 +93,7 @@ export function createScheduleApi(options = {}) {
   /** 先试当前认识的版本；形状不对才换另一条，而且只换一次。 */
   async function attempt(v2, v1) {
     const order = mode === V1 ? [[V1, v1], [V2, v2]] : [[V2, v2], [V1, v1]]
+    let firstError = null
     let lastError = null
     for (const [name, run] of order) {
       try {
@@ -92,8 +102,16 @@ export function createScheduleApi(options = {}) {
         return value
       } catch (error) {
         if (!isShapeError(error)) throw error
+        // 版本已经认定了：只有结构性错误才可能是「又换代了」，其余（invalid_rule）
+        // 是业务拒绝，必须原样抛出去，别拿另一种写法再试一遍。
+        if (mode !== null && !isSignatureError(error)) throw error
+        if (firstError === null) firstError = error
         lastError = error
       }
+    }
+    // 两条都失败时，优先抛「有信息量」的那条：另一条只是在抱怨参数形状。
+    if (lastError !== null && firstError !== null && isSignatureError(lastError) && !isSignatureError(firstError)) {
+      throw firstError
     }
     throw lastError
   }
@@ -104,16 +122,22 @@ export function createScheduleApi(options = {}) {
       return mode
     },
 
-    /** 建一条定时任务；spec = { title, prompt, at }，at 是 LocalAtInput。 */
+    /**
+     * 建一条定时任务；spec = { title, prompt, at, target? }，at 是 LocalAtInput。
+     * 不传 target 就是投递到给定会话；传 { kind:'new_once' } 则到点由 Host 新建会话。
+     * 第二个参数是 actorSessionId：到点新建会话时 target.sessionId 是预留的新 id，
+     * 只有把当前会话记进 involvedSessionIds，排队面板才认得出这条任务属于它。
+     */
     create(sessionId, spec) {
+      const target = isRecord(spec.target) ? spec.target : { kind: 'session', sessionId }
       return attempt(
         async () => {
           const entry = await schedule.create({
             title: spec.title,
             prompt: spec.prompt,
             timing: { kind: 'at', at: spec.at },
-            target: { kind: 'session', sessionId },
-          })
+            target,
+          }, sessionId)
           if (!isRecord(entry) || typeof entry.id !== 'string') {
             throw new BadResponse('schedule.create did not return a task entry')
           }

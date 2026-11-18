@@ -244,6 +244,41 @@ check('null 不算形状错', isShapeError(null), false)
   check('回包不对时绝不重试', calls.create, 1)
 }
 
+// ---------------------------------------------------------------- 版本已知后的业务拒绝
+
+{
+  const service = v2Service({ createError: bizError('invalid_rule', 'target Session "nope" does not exist.') })
+  const api = createScheduleApi({ schedule: service })
+  await api.list('sess-A') // 先学会 v2
+  let caught = null
+  try {
+    await api.create('sess-A', { title: 't', prompt: 'p', at: AT })
+  } catch (error) {
+    caught = error
+  }
+  check('已知版本后 invalid_rule 原样抛出', caught && caught.code, 'invalid_rule')
+  check('已知版本后不拿老写法重试', service.calls.create, 1)
+}
+
+{
+  const hybrid = {
+    async create(request) {
+      if (request && typeof request === 'object' && request.timing !== undefined) {
+        throw bizError('invalid_rule', 'target Session "nope" does not exist.')
+      }
+      throw new TypeError('sessionId must be a string')
+    },
+  }
+  const api = createScheduleApi({ schedule: hybrid })
+  let caught = null
+  try {
+    await api.create('sess-A', { title: 't', prompt: 'p', at: AT })
+  } catch (error) {
+    caught = error
+  }
+  check('两代都失败时优先报有信息量的那条', caught && caught.code, 'invalid_rule')
+}
+
 // ---------------------------------------------------------------- 认不出来的服务
 
 {
