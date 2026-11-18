@@ -300,6 +300,8 @@ window.__ModuleLoader__.load({
       const [flash, setFlash] = useState(null)
       // 「补充」模式：下一条不新建任务，而是追加到最近一条排队任务里（同一条会话）
       const [appendMode, setAppendMode] = useState(false)
+      // 「修改」模式：正在原地改一条排队任务的内容（任务和附件都留在队列里）
+      const [editing, setEditing] = useState(null)
       const rootRef = useRef(null)
       const queueRef = useRef(null)
       const armedSession = useRef(sessionId)
@@ -320,6 +322,7 @@ window.__ModuleLoader__.load({
       // 队列条数：切会话时重读，之后每 20 秒问一次宿主（页面不可见时跳过）。
       useEffect(() => {
         setAppendMode(false)
+        setEditing(null)
         queueStore.patch({ sessionId, items: [], error: '', open: false })
         refreshQueue(sessionId)
         const timer = setInterval(() => {
@@ -355,13 +358,21 @@ window.__ModuleLoader__.load({
       const appendTarget = appendMode && latestTask
         ? { id: latestTask.id, preview: String(latestTask.preview || '').slice(0, 12) || '上一条' }
         : null
-      live.current = { armed, draft, attachmentCount, inputPhase, sessionId, blank, cwd, appendTarget }
+      live.current = { armed, draft, attachmentCount, inputPhase, sessionId, blank, cwd, appendTarget, editing }
 
       useEffect(() => {
         if (!flash) return undefined
         const timer = setTimeout(() => setFlash(null), 6000)
         return () => clearTimeout(timer)
       }, [flash])
+
+      // 面板点了「修改」：把原文写回输入框并进入编辑态（任务本身不动）
+      useEffect(() => {
+        const pending = queue.pendingEdit
+        if (!pending) return
+        setEditing(pending)
+        queueStore.patch({ pendingEdit: null })
+      }, [queue.pendingEdit])
 
       // 面板取回内容后，真正写回输入框要在这里做（只有这里拿得到 inputActions）
       useEffect(() => {
@@ -413,20 +424,36 @@ window.__ModuleLoader__.load({
         }
 
         try {
-          let appendTarget = live.current.appendTarget
-          let result = appendTarget
-            ? await api('/append', {
-                sessionId: live.current.sessionId,
-                id: appendTarget.id,
-                text,
-                images,
-              })
-            : null
-          // 上一条已经投递/被取消了：别把用户卡住，退回「新建一条」
-          if (appendTarget && result && (result.error === 'not_found' || result.error === 'not_active')) {
-            appendTarget = null
+          const editTarget = live.current.editing
+          let appendTarget = editTarget ? null : live.current.appendTarget
+          let result = null
+          if (editTarget) {
+            // 原地改：只换文字，任务里的附件段由宿主原样保留
+            result = await api('/update', {
+              sessionId: live.current.sessionId,
+              id: editTarget.id,
+              text,
+              images,
+            })
+          } else if (appendTarget) {
+            result = await api('/append', {
+              sessionId: live.current.sessionId,
+              id: appendTarget.id,
+              text,
+              images,
+            })
+          } else {
+            result = await api('/send', {
+              sessionId: live.current.sessionId,
+              text,
+              images,
+              newSession: live.current.blank === true,
+              cwd: live.current.cwd || '',
+            })
           }
-          if (appendTarget === null) {
+          // 目标任务在改/补充期间被取消或已经投递：退回「新建一条」，别把用户卡住
+          if (result && result.ok !== true && (result.error === 'not_found' || result.error === 'not_active')) {
+            appendTarget = null
             result = await api('/send', {
               sessionId: live.current.sessionId,
               text,
@@ -467,6 +494,13 @@ window.__ModuleLoader__.load({
             }
           }
           setAppendMode(false)
+          setEditing(null)
+          if (editTarget) {
+            const kept = result.attachments > 0 ? `（${result.attachments} 个附件保留）` : ''
+            setFlash({ kind: 'ok', text: `已更新「${editTarget.preview}」${kept}` })
+            refreshQueue(live.current.sessionId)
+            return
+          }
           if (appendTarget) {
             setFlash({ kind: 'ok', text: `已补充到「${appendTarget.preview}」` })
             refreshQueue(live.current.sessionId)
@@ -583,8 +617,21 @@ window.__ModuleLoader__.load({
           h(QueueGlyph),
           count > 0 ? h('span', { className: 'opb-count' }, count > 99 ? '99+' : String(count)) : null,
         ),
-        // 有排队任务时才出现：下一条是「另开一条」，还是「补充到上一条」
-        count > 0 ? h('button', {
+        // 编辑态优先：显示「✎ 编辑中」，点一下退出（任务保持原样）
+        editing ? h('button', {
+          key: 'editing',
+          type: 'button',
+          className: 'opb-append on',
+          title: '正在改队列里的这条任务；回车保存。点这里退出，任务保持原样',
+          onClick: (event) => {
+            dropPointerFocus(event)
+            setEditing(null)
+            setAppendMode(false)
+            setFlash({ kind: 'ok', text: '已退出修改，排队任务保持原样' })
+          },
+        }, '✎ 编辑中')
+          // 有排队任务时才出现：下一条是「另开一条」，还是「补充到上一条」
+          : count > 0 ? h('button', {
           key: 'append',
           type: 'button',
           className: `opb-append${appendMode ? ' on' : ''}`,
@@ -613,6 +660,7 @@ window.__ModuleLoader__.load({
       busyId: '',
       notice: null,
       pendingDraft: null,
+      pendingEdit: null,
       listeners: new Set(),
       subscribe(fn) {
         queueStore.listeners.add(fn)
@@ -686,22 +734,23 @@ window.__ModuleLoader__.load({
 
       if (!store.open) return null
 
-      // 「修改」：把这条取回输入框，用户改完回车就是新的一条
-      const take = async (item) => {
+      // 「修改」：原地改这条任务的内容——任务和附件都留在队列里，只把文字拿到输入框
+      const editOpen = async (item) => {
         queueStore.patch({ busyId: item.id })
         try {
-          const result = await api('/take', { sessionId: queueStore.sessionId, id: item.id })
+          const result = await api('/load', { sessionId: queueStore.sessionId, id: item.id })
           if (!result || result.ok !== true) {
             throw new Error((result && (result.message || result.error)) || '取回失败')
           }
           queueStore.patch({
             open: false,
             pendingDraft: result.text || '',
+            pendingEdit: { id: item.id, preview: String(item.preview || '').slice(0, 12) || '这条任务' },
             notice: {
-              kind: result.attachments ? 'err' : 'ok',
-              text: result.attachments
-                ? '已取回，附件需要重新添加；改完回车重新排队'
-                : '已取回，改完回车重新排队',
+              kind: 'ok',
+              text: result.attachments > 0
+                ? `已取回修改草稿，${result.attachments} 个附件留在队列里；回车保存`
+                : '已取回修改草稿；回车保存，点「编辑中」可退出',
             },
           })
           await refreshQueue(queueStore.sessionId)
@@ -764,8 +813,8 @@ window.__ModuleLoader__.load({
                       type: 'button',
                       className: 'opb-qcancel',
                       disabled: store.busyId === item.id,
-                      title: '取出到输入框修改',
-                      onClick: () => take(item),
+                      title: '取出内容修改（任务和附件留在队列里）',
+                      onClick: () => editOpen(item),
                     }, '修改'),
                     h('button', {
                       type: 'button',

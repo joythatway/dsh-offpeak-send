@@ -212,20 +212,21 @@ Date.now = () => PEAK
   check('补充：任务不存在时报 not_found', missing.error, 'not_found')
 }
 
-// 「修改」：把排队任务取回输入框，任务撤掉、原文还原
+// 「修改」第一步：只读取回原文，任务和附件都不能动
 Date.now = () => PEAK
 {
   const cases = [
-    { name: '普通任务', prompt: '任务A', expect: '任务A' },
+    { name: '普通任务', prompt: '任务A', expect: '任务A', attachments: 0 },
     {
       name: '带附件任务',
-      prompt: '任务B\n\n同一条消息还带了 2 个附件，已保存到本机。回答前先用 read_image 逐个看：\n- /tmp/outbox/ob_1/0.png',
+      prompt: '任务B\n\n同一条消息还带了 2 个附件，已保存到本机。回答前先用 read_image 逐个看：\n- /tmp/outbox/ob_1/0.png\n- /tmp/outbox/ob_1/1.png',
       expect: '任务B',
+      attachments: 2,
     },
-    { name: '补充过的任务', prompt: '任务A\n\n用户补充：\n补充B', expect: '任务A\n\n补充B' },
+    { name: '补充过的任务', prompt: '任务A\n\n用户补充：\n补充B', expect: '任务A\n\n补充B', attachments: 0 },
   ]
   for (const item of cases) {
-    const removed = []
+    const touched = []
     const schedule = {
       async create() { throw new Error('取回不应该新建任务') },
       async list() {
@@ -234,7 +235,7 @@ Date.now = () => PEAK
           shown: 1, total: 1, limit: 200, offset: 0,
         }
       },
-      async edit(request) { removed.push(request); return { id: request.id, deleted: true } },
+      async edit(request) { touched.push(request); return { id: request.id, deleted: true } },
     }
     let handler = null
     apply({
@@ -244,12 +245,13 @@ Date.now = () => PEAK
       webServer: { register(options) { handler = options.handler; return () => {} } },
       effect(factory) { factory(); return () => {} },
     })
-    const result = await post(handler, '/take', { sessionId: 'session-blank', id: 'schedule-1' })
+    const result = await post(handler, '/load', { sessionId: 'session-blank', id: 'schedule-1' })
     check(`取回（${item.name}）：还原原文`, result.text, item.expect)
-    check(`取回（${item.name}）：任务被撤掉`, removed.length, 1)
+    check(`取回（${item.name}）：附件数`, result.attachments, item.attachments)
+    check(`取回（${item.name}）：任务没被改动`, touched.length, 0)
   }
 
-  const empty = { async list() { return { items: [], shown: 0, total: 0, limit: 200, offset: 0 } }, async edit() { throw new Error('不该删') }, async create() {} }
+  const empty = { async list() { return { items: [], shown: 0, total: 0, limit: 200, offset: 0 } }, async edit() { throw new Error('不该写') }, async create() {} }
   let handler2 = null
   apply({
     schedule: empty,
@@ -258,11 +260,44 @@ Date.now = () => PEAK
     webServer: { register(options) { handler2 = options.handler; return () => {} } },
     effect(factory) { factory(); return () => {} },
   })
-  const missing = await post(handler2, '/take', { sessionId: 'session-blank', id: 'schedule-404' })
+  const missing = await post(handler2, '/load', { sessionId: 'session-blank', id: 'schedule-404' })
   check('取回：任务不存在时报 not_found', missing.error, 'not_found')
 }
 
-// ---------------------------------------------------------------- 谷价时段
+// 「修改」第二步：改文字，附件段必须原样留着
+Date.now = () => PEAK
+{
+  const edits = []
+  const original = '任务B\n\n同一条消息还带了 1 个附件，已保存到本机。回答前先用 read_image 逐个看：\n- /tmp/outbox/ob_1/0.png'
+  const schedule = {
+    async create() { throw new Error('修改不应该新建任务') },
+    async list() {
+      return {
+        items: [{ id: 'schedule-1', title: '谷价发送 · 任务B', prompt: original, scheduledAt: '2026-11-19T04:00:00.000Z', target: { kind: 'new_once', sessionId: 'session-r' }, involvedSessionIds: ['session-blank'], status: 'active' }],
+        shown: 1, total: 1, limit: 200, offset: 0,
+      }
+    },
+    async edit(request) { edits.push(request); return { id: request.id, prompt: request.patch.prompt } },
+  }
+  let handler = null
+  apply({
+    schedule,
+    attachments: { async validateImage() {} },
+    logger: { info() {}, warn() {}, error() {} },
+    webServer: { register(options) { handler = options.handler; return () => {} } },
+    effect(factory) { factory(); return () => {} },
+  })
+  const result = await post(handler, '/update', { sessionId: 'session-blank', id: 'schedule-1', text: '任务B（改过）' })
+  check('修改：成功', result.ok, true)
+  check('修改：没有新建任务', result.scheduleId, 'schedule-1')
+  check('修改：写的是同一条任务', edits.length, 1)
+  check('修改：动作是 update', edits[0].action, 'update')
+  check('修改：文字换新', edits[0].patch.prompt.startsWith('任务B（改过）'), true)
+  check('修改：附件段保留', edits[0].patch.prompt.includes('/tmp/outbox/ob_1/0.png'), true)
+  check('修改：附件数仍为 1', result.attachments, 1)
+}
+
+// ---------------------------------------------------------------- 谷价时段// ---------------------------------------------------------------- 谷价时段
 
 Date.now = () => VALLEY
 {

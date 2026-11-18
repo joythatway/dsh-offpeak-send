@@ -324,35 +324,102 @@ export function apply(ctx) {
   }
 
   /**
-   * 「修改」：把一条排队任务取回输入框。任务先撤掉，用户改完回车就是新的一条，
-   * 所以这里和取消共用同一套清理（含附件目录），区别只是把原文带回去。
+   * 「修改」第一步：把一条排队任务的原文取出来交给输入框。
+   * 只读——任务继续留在队列里、附件目录也不动，所以用户改不完也不会丢东西。
    */
-  async function takeQueued(sessionId, id) {
+  async function loadQueued(sessionId, id) {
     if (!sessionId || !id) return { ok: false, error: 'bad_request' }
     let record = null
     try {
       const records = await scheduleApi.list(sessionId)
       record = (Array.isArray(records) ? records : []).find((entry) => entry && entry.id === id) || null
-    } catch {
-      // 读不到就照常去删，删失败会如实返回
+    } catch (error) {
+      return { ok: false, error: 'list_failed', message: String(error && error.message) }
     }
     if (!record) return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
     const prompt = String(record.prompt || '')
-    const bundle = bundleOf(prompt)
-    try {
-      const result = await scheduleApi.remove(sessionId, id)
-      if (bundle) await discardBundle(bundle)
-      if (result && result.code === 'schedule_not_found') {
-        return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
-      }
-    } catch (error) {
-      return { ok: false, error: 'delete_failed', message: String(error && error.message) }
-    }
     return {
       ok: true,
+      id,
       text: userTextOf(prompt),
-      attachments: Boolean(bundle),
+      attachments: countAttachments(prompt),
     }
+  }
+
+  /**
+   * 「修改」第二步：把改好的文字写回那条任务。
+   * 投递内容里的附件段原样保留——截图过了那一刻就复现不了，不能因为改字就丢；
+   * 用户在编辑时新加的附件会再接一段。
+   */
+  async function updateQueued(sessionId, id, text, images) {
+    const trimmed = String(text || '').trim()
+    const supplied = Array.isArray(images) ? images : []
+    const list = supplied.filter(isImagePart)
+    if (!sessionId || !id) return { ok: false, error: 'bad_request' }
+    if (list.length !== supplied.length) return { ok: false, error: 'bad_image_part', message: '有附件格式无法识别' }
+    if (list.length > MAX_IMAGES) return { ok: false, error: 'too_many_images', message: `一次最多 ${MAX_IMAGES} 张` }
+    if (trimmed.length > 8000) return { ok: false, error: 'too_long' }
+
+    const rejected = await checkImages(list)
+    if (rejected) return rejected
+
+    const now = nowMs()
+    const bundleId = `ob_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+    let files = []
+    if (list.length > 0) {
+      try {
+        files = await persistImages(bundleId, list)
+      } catch (error) {
+        return { ok: false, error: 'image_store_failed', message: String(error && error.message) }
+      }
+    }
+
+    try {
+      const records = await scheduleApi.list(sessionId)
+      const record = records.find((entry) => entry && entry.id === id)
+      if (!record) {
+        await discardBundle(bundleId)
+        return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
+      }
+      const previous = String(record.prompt || '')
+      const prompt = promptWithText(previous, trimmed, files)
+      const outcome = await serial(() => scheduleApi.update(sessionId, id, prompt))
+      if (!outcome || outcome.updated !== true) {
+        await discardBundle(bundleId)
+        return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
+      }
+      return { ok: true, scheduleId: id, attachments: countAttachments(prompt) }
+    } catch (error) {
+      await discardBundle(bundleId)
+      return { ok: false, error: 'update_failed', message: describeScheduleError(error) }
+    }
+  }
+
+  /** 投递内容里的附件段：从「还带了 N 个附件」那句开始到结尾。 */
+  function attachmentBlockOf(prompt) {
+    const match = /\n*\n?(?:同一条消息|这条消息|补充里|这次)还?带了 \d+ 个附件[\s\S]*$/.exec(String(prompt || ''))
+    return match ? match[0] : ''
+  }
+
+  function countAttachments(prompt) {
+    const match = /(?:同一条消息|这条消息|补充里|这次)还?带了 (\d+) 个附件/.exec(String(prompt || ''))
+    return match ? Number(match[1]) : 0
+  }
+
+  /** 用新文字重组投递内容：抬头 + 新文字 + 原来的附件段（+ 新加的附件段）。 */
+  function promptWithText(prompt, text, extraFiles) {
+    const source = String(prompt || '')
+    const header = /^【谷价发送】[\s\S]*?\n用户的话：\n/.exec(source)
+    const preserved = attachmentBlockOf(source)
+    const parts = [`${header ? header[0] : ''}${text}`]
+    if (preserved) parts.push(preserved)
+    if (extraFiles.length > 0) {
+      parts.push(
+        `\n\n这次还带了 ${extraFiles.length} 个附件，已保存到本机。回答前先用 read_image 逐个看：`,
+        ...extraFiles.map((file) => `- ${file}`),
+      )
+    }
+    return parts.join('')
   }
 
   async function cancelQueued(sessionId, id) {
@@ -383,8 +450,9 @@ export function apply(ctx) {
    */
   function userTextOf(prompt) {
     let text = String(prompt || '')
-    text = text.replace(/【谷价发送】[\s\S]*?\n用户的话：\n/, '')
-    text = text.replace(/\n*\n?(?:同一条消息|这条消息|补充里)还?带了 \d+ 个附件[\s\S]*$/, '')
+    const block = attachmentBlockOf(text)
+    if (block) text = text.slice(0, text.length - block.length)
+    text = text.replace(/^【谷价发送】[\s\S]*?\n用户的话：\n/, '')
     text = text.replace(/\n\n用户补充：\n/g, '\n\n')
     return text.trim()
   }
@@ -528,8 +596,11 @@ export function apply(ctx) {
         case '/append':
           send(res, 200, await appendLater(body.sessionId, String(body.id || ''), body.text, body.images))
           return
-        case '/take':
-          send(res, 200, await takeQueued(body.sessionId, String(body.id || '')))
+        case '/load':
+          send(res, 200, await loadQueued(body.sessionId, String(body.id || '')))
+          return
+        case '/update':
+          send(res, 200, await updateQueued(body.sessionId, String(body.id || ''), body.text, body.images))
           return
         case '/cancel':
           send(res, 200, await cancelQueued(body.sessionId, String(body.id || '')))
