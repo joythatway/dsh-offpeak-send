@@ -650,6 +650,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'opb-qtext' }, item.preview || '（无文字）'),
                 h('div', { className: 'opb-qmeta' },
                   h('span', null, `排到 ${when}`),
+                  item.newSession ? h('span', null, '新会话') : null,
                   item.attachments ? h('span', null, '含附件') : null,
                   h('button', {
                     type: 'button',

@@ -239,6 +239,8 @@ export function apply(ctx) {
           scheduledAt: typeof record.scheduledAt === 'string' ? record.scheduledAt : '',
           preview: previewOf(prompt),
           attachments: prompt.includes('个附件'),
+          // 到点新建会话的任务：面板上标出来，用户知道它会长成一条新对话
+          newSession: Boolean(record.target && record.target.kind === 'new_once'),
         }
       })
       .sort((a, b) => a.at - b.at)
