@@ -323,6 +323,38 @@ export function apply(ctx) {
     return { ok: true, items }
   }
 
+  /**
+   * 「修改」：把一条排队任务取回输入框。任务先撤掉，用户改完回车就是新的一条，
+   * 所以这里和取消共用同一套清理（含附件目录），区别只是把原文带回去。
+   */
+  async function takeQueued(sessionId, id) {
+    if (!sessionId || !id) return { ok: false, error: 'bad_request' }
+    let record = null
+    try {
+      const records = await scheduleApi.list(sessionId)
+      record = (Array.isArray(records) ? records : []).find((entry) => entry && entry.id === id) || null
+    } catch {
+      // 读不到就照常去删，删失败会如实返回
+    }
+    if (!record) return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
+    const prompt = String(record.prompt || '')
+    const bundle = bundleOf(prompt)
+    try {
+      const result = await scheduleApi.remove(sessionId, id)
+      if (bundle) await discardBundle(bundle)
+      if (result && result.code === 'schedule_not_found') {
+        return { ok: false, error: 'not_found', message: '这条排队任务已经不在了' }
+      }
+    } catch (error) {
+      return { ok: false, error: 'delete_failed', message: String(error && error.message) }
+    }
+    return {
+      ok: true,
+      text: userTextOf(prompt),
+      attachments: Boolean(bundle),
+    }
+  }
+
   async function cancelQueued(sessionId, id) {
     if (!sessionId || !id) return { ok: false, error: 'bad_request' }
     let bundle = null
@@ -343,6 +375,18 @@ export function apply(ctx) {
     } catch (error) {
       return { ok: false, error: 'delete_failed', message: String(error && error.message) }
     }
+  }
+
+  /**
+   * 把投递内容还原成用户当初写的那段话，给「修改」用：
+   * 去掉【谷价发送】抬头、去掉附件路径段，补充段之间用空行接起来。
+   */
+  function userTextOf(prompt) {
+    let text = String(prompt || '')
+    text = text.replace(/【谷价发送】[\s\S]*?\n用户的话：\n/, '')
+    text = text.replace(/\n*\n?(?:同一条消息|这条消息|补充里)还?带了 \d+ 个附件[\s\S]*$/, '')
+    text = text.replace(/\n\n用户补充：\n/g, '\n\n')
+    return text.trim()
   }
 
   /** 从投递内容里还原用户原文，给面板做预览。 */
@@ -483,6 +527,9 @@ export function apply(ctx) {
           return
         case '/append':
           send(res, 200, await appendLater(body.sessionId, String(body.id || ''), body.text, body.images))
+          return
+        case '/take':
+          send(res, 200, await takeQueued(body.sessionId, String(body.id || '')))
           return
         case '/cancel':
           send(res, 200, await cancelQueued(body.sessionId, String(body.id || '')))

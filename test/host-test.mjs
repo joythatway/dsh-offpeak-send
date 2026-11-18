@@ -212,6 +212,56 @@ Date.now = () => PEAK
   check('补充：任务不存在时报 not_found', missing.error, 'not_found')
 }
 
+// 「修改」：把排队任务取回输入框，任务撤掉、原文还原
+Date.now = () => PEAK
+{
+  const cases = [
+    { name: '普通任务', prompt: '任务A', expect: '任务A' },
+    {
+      name: '带附件任务',
+      prompt: '任务B\n\n同一条消息还带了 2 个附件，已保存到本机。回答前先用 read_image 逐个看：\n- /tmp/outbox/ob_1/0.png',
+      expect: '任务B',
+    },
+    { name: '补充过的任务', prompt: '任务A\n\n用户补充：\n补充B', expect: '任务A\n\n补充B' },
+  ]
+  for (const item of cases) {
+    const removed = []
+    const schedule = {
+      async create() { throw new Error('取回不应该新建任务') },
+      async list() {
+        return {
+          items: [{ id: 'schedule-1', title: '谷价发送 · 任务A', prompt: item.prompt, scheduledAt: '2026-11-19T04:00:00.000Z', target: { kind: 'new_once', sessionId: 'session-r' }, involvedSessionIds: ['session-blank'], status: 'active' }],
+          shown: 1, total: 1, limit: 200, offset: 0,
+        }
+      },
+      async edit(request) { removed.push(request); return { id: request.id, deleted: true } },
+    }
+    let handler = null
+    apply({
+      schedule,
+      attachments: { async validateImage() {} },
+      logger: { info() {}, warn() {}, error() {} },
+      webServer: { register(options) { handler = options.handler; return () => {} } },
+      effect(factory) { factory(); return () => {} },
+    })
+    const result = await post(handler, '/take', { sessionId: 'session-blank', id: 'schedule-1' })
+    check(`取回（${item.name}）：还原原文`, result.text, item.expect)
+    check(`取回（${item.name}）：任务被撤掉`, removed.length, 1)
+  }
+
+  const empty = { async list() { return { items: [], shown: 0, total: 0, limit: 200, offset: 0 } }, async edit() { throw new Error('不该删') }, async create() {} }
+  let handler2 = null
+  apply({
+    schedule: empty,
+    attachments: { async validateImage() {} },
+    logger: { info() {}, warn() {}, error() {} },
+    webServer: { register(options) { handler2 = options.handler; return () => {} } },
+    effect(factory) { factory(); return () => {} },
+  })
+  const missing = await post(handler2, '/take', { sessionId: 'session-blank', id: 'schedule-404' })
+  check('取回：任务不存在时报 not_found', missing.error, 'not_found')
+}
+
 // ---------------------------------------------------------------- 谷价时段
 
 Date.now = () => VALLEY

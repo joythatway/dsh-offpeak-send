@@ -114,7 +114,8 @@ window.__ModuleLoader__.load({
         word-break: break-word; }
       .opb-qmeta { display: flex; align-items: center; gap: 6px; margin-top: 2px;
         font-size: 10.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
-      .opb-qcancel { margin-left: auto; border: 0; background: transparent; cursor: pointer; padding: 1px 4px;
+      .opb-qactions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
+      .opb-qcancel { border: 0; background: transparent; cursor: pointer; padding: 1px 4px;
         border-radius: 4px; font-family: inherit; font-size: 10.5px; line-height: 1.5;
         color: var(--dsw-alias-label-secondary); }
       .opb-qcancel:hover:not(:disabled) { color: var(--dsw-alias-state-error-primary);
@@ -362,6 +363,29 @@ window.__ModuleLoader__.load({
         return () => clearTimeout(timer)
       }, [flash])
 
+      // 面板取回内容后，真正写回输入框要在这里做（只有这里拿得到 inputActions）
+      useEffect(() => {
+        const pending = queue.pendingDraft
+        if (pending === null) return
+        try {
+          if (typeof inputActions.setDraft === 'function') inputActions.setDraft(pending)
+        } catch {
+          // 写不进去至少别崩，内容在 flash 里也留了说明
+        }
+        const box = composerBox(rootRef.current)
+        const editor = box && box.querySelector('[contenteditable="true"]')
+        if (editor && typeof editor.focus === 'function') editor.focus()
+        queueStore.patch({ pendingDraft: null })
+      }, [queue.pendingDraft])
+
+      // 面板里的动作（取回修改等）没法直接调这里的 setFlash，走 queueStore 转一手
+      useEffect(() => {
+        const notice = queue.notice
+        if (!notice) return
+        setFlash({ kind: notice.kind || 'ok', text: notice.text })
+        queueStore.patch({ notice: null })
+      }, [queue.notice])
+
       const defer = useCallback(async (text, expectedImages) => {
         setFlash({ kind: 'busy', text: '处理中…' })
 
@@ -587,6 +611,8 @@ window.__ModuleLoader__.load({
       items: [],
       error: '',
       busyId: '',
+      notice: null,
+      pendingDraft: null,
       listeners: new Set(),
       subscribe(fn) {
         queueStore.listeners.add(fn)
@@ -660,6 +686,32 @@ window.__ModuleLoader__.load({
 
       if (!store.open) return null
 
+      // 「修改」：把这条取回输入框，用户改完回车就是新的一条
+      const take = async (item) => {
+        queueStore.patch({ busyId: item.id })
+        try {
+          const result = await api('/take', { sessionId: queueStore.sessionId, id: item.id })
+          if (!result || result.ok !== true) {
+            throw new Error((result && (result.message || result.error)) || '取回失败')
+          }
+          queueStore.patch({
+            open: false,
+            pendingDraft: result.text || '',
+            notice: {
+              kind: result.attachments ? 'err' : 'ok',
+              text: result.attachments
+                ? '已取回，附件需要重新添加；改完回车重新排队'
+                : '已取回，改完回车重新排队',
+            },
+          })
+          await refreshQueue(queueStore.sessionId)
+        } catch (err) {
+          queueStore.patch({ error: err && err.message ? err.message : String(err) })
+        } finally {
+          queueStore.patch({ busyId: '' })
+        }
+      }
+
       const cancel = async (item) => {
         queueStore.patch({ busyId: item.id })
         try {
@@ -707,12 +759,21 @@ window.__ModuleLoader__.load({
                   item.newSession ? h('span', null, '新会话') : null,
                   item.amended ? h('span', null, '已补充') : null,
                   item.attachments ? h('span', null, '含附件') : null,
-                  h('button', {
-                    type: 'button',
-                    className: 'opb-qcancel',
-                    disabled: store.busyId === item.id,
-                    onClick: () => cancel(item),
-                  }, store.busyId === item.id ? '取消中…' : '取消'),
+                  h('span', { className: 'opb-qactions' },
+                    h('button', {
+                      type: 'button',
+                      className: 'opb-qcancel',
+                      disabled: store.busyId === item.id,
+                      title: '取出到输入框修改',
+                      onClick: () => take(item),
+                    }, '修改'),
+                    h('button', {
+                      type: 'button',
+                      className: 'opb-qcancel',
+                      disabled: store.busyId === item.id,
+                      onClick: () => cancel(item),
+                    }, store.busyId === item.id ? '处理中…' : '取消'),
+                  ),
                 ),
               )
             }),

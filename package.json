@@ -1,6 +1,6 @@
 {
   "name": "@local/offpeak-board",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "谷价时发送：峰价时把消息排进队列，到 DeepSeek 空闲时段自动发送。",
   "type": "module",
