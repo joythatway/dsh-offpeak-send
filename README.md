@@ -33,6 +33,12 @@ DeepSeek 按峰谷两档计价，空闲时段的价格是高峰时段的一半�
 
 **在 DeepSeek Harness 的插件市场里安装**（上架后可直接搜索 “谷价时发送”）。
 
+**从 npm 安装**：
+
+```bash
+dsh plugin --profile <profile> add @joythatway/dsh-offpeak-send
+```
+
 **从 GitHub 安装**：
 
 ```bash
