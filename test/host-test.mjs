@@ -50,6 +50,7 @@ function startHost() {
     schedule,
     attachments: { async validateImage() {} },
     logger: { info() {}, warn() {}, error() {} },
+    get() { return undefined },
     webServer: {
       register(options) {
         handler = options.handler
@@ -95,12 +96,12 @@ Date.now = () => PEAK
     text: '帮我总结这本书',
     images: [],
     newSession: true,
-    cwd: '/Users/joythatway/Desktop/dshwz',
+    cwd: '/tmp/example-workspace',
   })
   check('空白会话：排队成功', result.ok, true)
   check('空白会话：目标是 new_once', created[0].request.target, {
     kind: 'new_once',
-    create: { cwd: '/Users/joythatway/Desktop/dshwz' },
+    create: { cwd: '/tmp/example-workspace' },
   })
   check('空白会话：记下动作会话', created[0].actorSessionId, 'session-blank')
   check('空白会话：投递内容就是原话', created[0].request.prompt, '帮我总结这本书')
@@ -116,7 +117,7 @@ Date.now = () => PEAK
     text: '继续上次的话题',
     images: [],
     newSession: false,
-    cwd: '/Users/joythatway/Desktop/dshwz',
+    cwd: '/tmp/example-workspace',
   })
   check('普通会话：目标是当前会话', created[0].request.target, { kind: 'session', sessionId: 'session-real' })
   check('普通会话：投递内容就是原话', created[0].request.prompt, '继续上次的话题')
@@ -158,6 +159,7 @@ Date.now = () => PEAK
     schedule,
     attachments: { async validateImage() {} },
     logger: { info() {}, warn() {}, error() {} },
+    get() { return undefined },
     webServer: { register(options) { handler = options.handler; return () => {} } },
     effect(factory) { factory(); return () => {} },
   })
@@ -197,6 +199,7 @@ Date.now = () => PEAK
     schedule,
     attachments: { async validateImage() {} },
     logger: { info() {}, warn() {}, error() {} },
+    get() { return undefined },
     webServer: { register(options) { handler = options.register ? options.handler : options.handler; return () => {} } },
     effect(factory) { factory(); return () => {} },
   })
@@ -242,6 +245,7 @@ Date.now = () => PEAK
       schedule,
       attachments: { async validateImage() {} },
       logger: { info() {}, warn() {}, error() {} },
+      get() { return undefined },
       webServer: { register(options) { handler = options.handler; return () => {} } },
       effect(factory) { factory(); return () => {} },
     })
@@ -257,6 +261,7 @@ Date.now = () => PEAK
     schedule: empty,
     attachments: { async validateImage() {} },
     logger: { info() {}, warn() {}, error() {} },
+    get() { return undefined },
     webServer: { register(options) { handler2 = options.handler; return () => {} } },
     effect(factory) { factory(); return () => {} },
   })
@@ -284,6 +289,7 @@ Date.now = () => PEAK
     schedule,
     attachments: { async validateImage() {} },
     logger: { info() {}, warn() {}, error() {} },
+    get() { return undefined },
     webServer: { register(options) { handler = options.handler; return () => {} } },
     effect(factory) { factory(); return () => {} },
   })
@@ -297,7 +303,30 @@ Date.now = () => PEAK
   check('修改：附件数仍为 1', result.attachments, 1)
 }
 
-// ---------------------------------------------------------------- 谷价时段// ---------------------------------------------------------------- 谷价时段
+// 连接准入：宿主 connection 服务拒绝时，路由不处理业务
+Date.now = () => PEAK
+{
+  let handler = null
+  apply({
+    schedule: {
+      async create() { throw new Error('被拒绝的请求不应建任务') },
+      async list() { return { items: [], shown: 0, total: 0, limit: 200, offset: 0 } },
+      async edit() { throw new Error('被拒绝的请求不应改任务') },
+    },
+    attachments: { async validateImage() {} },
+    logger: { info() {}, warn() {}, error() {} },
+    get(name) {
+      if (name !== 'connection') return undefined
+      return { requestRejection: () => 403 }
+    },
+    webServer: { register(options) { handler = options.handler; return () => {} } },
+    effect(factory) { factory(); return () => {} },
+  })
+  const rejected = await post(handler, '/send', { sessionId: 'session-blank', text: '不该进来' })
+  check('准入拒绝：返回 forbidden', rejected.error, 'forbidden')
+}
+
+// ---------------------------------------------------------------- 谷价时段
 
 Date.now = () => VALLEY
 {

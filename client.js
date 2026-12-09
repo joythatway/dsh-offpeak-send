@@ -1,13 +1,13 @@
 // 谷价时发送 — Client half
 //
 // 注册两处：
-//   conversation.input.left  id=offpeak-switch → 输入框左下角的「谷价时发送」开关 + 队列入口
-//   shell.overlay            id=offpeak-queue-panel → 排队消息浮层（不放在输入框里，避免被裁切）
+//   conversation.input.left  id=offpeak-switch → 输入框工具栏的「谷价时发送」开关、队列入口与「补充/编辑中」
+//   shell.overlay            id=offpeak-queue-panel → 排队消息浮层（放在输入框外，避免被卡片裁切）
 //
-// 数据全部走 Host 的同源路由 /api/offpeak-board/*，组件只负责渲染与调用。
+// 数据全部走宿主的同源路由 /api/offpeak-board/*，组件只负责渲染与调用。
 
 window.__ModuleLoader__.load({
-  id: '@local/offpeak-board',
+  id: '@joythatway/dsh-offpeak-send',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -45,9 +45,8 @@ window.__ModuleLoader__.load({
     // 打字栏按钮不在面板里，样式必须跟着组件自己走（面板的 <style> 只有面板打开时才在）。
     // 外观对齐同一行里的幽灵按钮（+、工作区内修改）：无边框、次要文字色、hover 才出现底色。
     //
-    // 轨道和滑块都用 currentColor + 不同透明度，不碰品牌色——这套主题里
-    // --dsw-alias-brand-primary 本身就是白色，拿它填色会把整块控件糊成一个白药丸，
-    // 滑块也跟着消失。
+    // 轨道和滑块统一用 currentColor + 不同透明度，不直接用品牌色：主题里
+    // --dsw-alias-brand-primary 可能本身就是白色，铺在轨道上会让开关失去层次。
     const SEND_CSS = `
       .opb-switch { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 6px;
         cursor: pointer; font-family: inherit; font-size: 12px; line-height: 1; white-space: nowrap;
@@ -192,8 +191,8 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 鼠标点完把焦点交回去。插槽外层对 focus-within 画的那圈描边尺寸比按钮大一圈，
-     * 看起来像输入框旁边又多了一个按钮——键盘操作（detail 为 0）仍然保留焦点圈。
+     * 鼠标点击后把焦点交回工具行。插槽外层对 focus-within 绘制的描边比按钮本身大，
+     * 留在按钮上会像多出一个控件；键盘操作（detail 为 0）仍保留焦点圈。
      */
     function dropPointerFocus(event) {
       if (!event || typeof event.detail !== 'number' || event.detail <= 0) return
@@ -406,7 +405,7 @@ window.__ModuleLoader__.load({
           const box = composerBox(rootRef.current)
           const collected = box ? await collectDraftImages(box, expectedImages) : { ok: false, reason: 'missing', found: 0 }
           if (!collected.ok) {
-            // 读不齐就把原因说清楚，然后老老实实按原生发送——不能悄悄少图。
+            // 读不齐就把原因说清楚，然后照常按原生发送——不能悄悄少图。
             const why = collected.reason === 'too_many'
               ? `附件超过 ${IMAGE_MAX} 张，已改为立即发送`
               : collected.reason === 'type'
@@ -648,7 +647,7 @@ window.__ModuleLoader__.load({
     }
 
 
-    // ------------------------------------------ 排队面板（查看 / 取消）
+    // ------------------------------------- 排队面板（查看 / 修改 / 取消）
 
     const queueStore = {
       open: false,

@@ -1,8 +1,8 @@
 // 中国法定节假日（放假日）。数据源：github.com/NateScarlet/holiday-cn
-// 调休上班的周末不需要单独列出：它们本来就是周六/周日，按规则已经是空闲时段。
 //
-// 新年份发布后需要补一行，否则该年会退化成「只看星期几」（周末仍正确，
-// 只会在法定节假日当天误判为工作日）。HOLIDAY_YEARS 会显示在面板上。
+// 只登记「放假」的日期；调休上班的周末不用列，它们本来就是周六/周日，
+// 按规则已经算作空闲时段。新年份公布后补一组 DAYS_<年> 即可，未登记的
+// 年份会退化为「只看星期几」：周末判断仍正确，只是节日当天会被当成工作日。
 
 const DAYS_2026 = [
   '2026-01-01', '2026-01-02', '2026-01-03',
@@ -29,8 +29,6 @@ const DAYS_2027 = [
 ]
 
 export const HOLIDAYS = new Set([...DAYS_2026, ...DAYS_2027])
-export const HOLIDAY_YEARS = [2026, 2027]
-
 export function isHoliday(dateString) {
   return HOLIDAYS.has(dateString)
 }

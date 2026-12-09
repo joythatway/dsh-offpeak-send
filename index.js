@@ -1,19 +1,15 @@
-// 谷价时发送 — Host half
+// 谷价时发送 — 宿主半
 //
-// 职责：
-//   1. 算下一个 DeepSeek 空闲（谷价）窗口
-//   2. 把「谷价时发送」的内容排进 ctx.schedule，到点由 Harness 投递回同一个会话
-//   3. 带图的消息先把图片校验并落盘，投递内容里带路径，由 agent 到点读图
-//   4. 给 Web 提供同源 JSON 路由（排队列表 / 取消 / 延后发送）
+// DeepSeek 按峰谷两档计价：高峰为北京时间周一至周五 09:00–12:00、14:00–18:00
+// （法定节假日除外），其余时间为空闲时段，价格为高峰的一半。
 //
-// 价格规则（2026-08-17 起生效，官方 Models & Pricing）：
-//   高峰 = 北京时间 周一至周五（不含法定节假日）09:00-12:00、14:00-18:00
-//   其余全部为空闲时段（含周末、法定节假日全天、调休上班的周末）
-//   空闲价 = 高峰价 × 0.5
+// 插件把输入框里的消息排进 Harness 的 schedule 服务，到下一个谷价窗口再投递
+// 回同一个会话；带图的消息先把图片校验并落盘，投递内容里给出文件路径，由
+// agent 到点读取。界面通过同源 JSON 路由（/api/offpeak-board/*）访问这些能力。
 
 import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { boardPaths } from './paths.js'
+import { dataPaths } from './paths.js'
 import { createScheduleApi } from './schedule-api.js'
 import { isPeak, localAt, offPeakStartAt, peakStartAt } from './window.js'
 
@@ -30,7 +26,7 @@ const IMAGE_EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp
 const MIN_LEAD_MS = 2000
 // 同一窗口内每多一条，就往后挪这么多秒，用时间戳把「谁先发的」编码进去。
 const ORDER_GAP_MS = 3000
-// 自己建的提醒用固定标题前缀标记，排队面板靠它区分「谷价发送」和「白板任务」。
+// 本插件建的任务用固定标题前缀标记，排队面板靠它和其他提醒区分开。
 const COMPOSE_TITLE = '谷价发送 · '
 
 function scheduleErrorCode(error) {
@@ -63,7 +59,7 @@ function describeScheduleError(error) {
     case 'invalid_request':
     case 'schedule/input-invalid':
       // 新旧两代接口都试过还不行，基本就是 Harness 又改了定时服务的调用约定。
-      return `定时服务不认这个请求（${message}）——多半是 Harness 升级改了接口，把这句话发给我我来适配`
+      return `定时服务不认这个请求（${message}）——Harness 升级可能改了接口，请反馈这条提示`
     default:
       return `${code}: ${message}`
   }
@@ -73,8 +69,7 @@ export const name = 'offpeak-board'
 export const inject = ['webServer', 'schedule', 'attachments']
 
 export function apply(ctx) {
-  const boardFile = boardPaths()
-  const outboxDir = join(boardFile.dir, 'outbox')
+  const outboxDir = join(dataPaths().dir, 'outbox')
   cleanupOutbox().catch(() => {})
 
   // 定时服务的调用约定会随 Harness 升级变化，这一层负责认版本、两边都兼容。
@@ -97,11 +92,12 @@ export function apply(ctx) {
   }
 
   /**
-   * 打字栏「谷价时发送」：现在就是谷价 → 让客户端立刻正常发送；还在峰价 → 排到下一个窗口。
-   * 不写白板卡片——它是一条普通消息，只是晚点发；取消去「定时任务」面板。
+   * 打字栏「谷价时发送」：当前已是谷价 → 让客户端立即正常发送；仍在峰价 → 排到下一个窗口。
    *
    * 带附件时：schedule 只能投递纯文本，所以先把图片校验并落盘到 outbox，
-   * 投递的 prompt 里给出文件路径，到点由 agent 用 read_image 自己看图。
+   * 投递的 prompt 里给出文件路径，到点由 agent 用 read_image 读取。
+   * 空白会话（尚未产生任何轮次）在 Harness 里会被「新会话」复用，因此这类会话
+   * 排队时改为到点新建一条对话，每条任务各自落进一个新会话。
    */
   async function sendLater(sessionId, text, images, options = {}) {
     const trimmed = String(text || '').trim()
@@ -290,7 +286,7 @@ export function apply(ctx) {
     return IMAGE_TYPES.includes(value.mediaType)
   }
 
-  /** 排队面板：列出本会话还在等谷价的消息（只认自己建的提醒）。 */
+  /** 排队面板：列出本会话还在等谷价的消息（只认本插件建的任务）。 */
   async function listQueued(sessionId) {
     if (!sessionId) return { ok: false, error: 'no_session' }
     let records
@@ -566,6 +562,19 @@ export function apply(ctx) {
   }
 
   async function handler(req, res) {
+    // webServer 注册的路由不会自动获得 Harness 的 Host/Origin 与浏览器登录态检查，
+    // 这里显式复用 connection 服务；宿主未提供该服务时退回同源检查。
+    let rejection
+    try {
+      rejection = ctx.get('connection')?.requestRejection?.(req)
+    } catch {
+      send(res, 500, { ok: false, error: 'internal' })
+      return
+    }
+    if (rejection !== undefined) {
+      send(res, rejection, { ok: false, error: 'forbidden' })
+      return
+    }
     const site = req.headers['sec-fetch-site']
     if (typeof site === 'string' && site !== 'same-origin' && site !== 'none') {
       send(res, 403, { ok: false, error: 'cross_site' })

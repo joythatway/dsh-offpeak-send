@@ -1,4 +1,4 @@
-// DeepSeek 峰谷时段计算（纯函数，可单独用 node 测试）
+// DeepSeek 峰谷时段计算（纯函数，与界面和宿主完全解耦）
 //
 // 高峰 = 北京时间 周一至周五（不含法定节假日）09:00-12:00、14:00-18:00
 // 其余全部为空闲时段（含周末、法定节假日全天、调休上班的周末）
@@ -88,5 +88,3 @@ export function labelOf(ms) {
   const pad = (value) => String(value).padStart(2, '0')
   return `${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())} ${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}`
 }
-
-export { PEAK_BLOCKS }

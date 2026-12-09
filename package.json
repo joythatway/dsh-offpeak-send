@@ -1,8 +1,7 @@
 {
-  "name": "@local/offpeak-board",
-  "version": "0.5.0",
-  "private": true,
-  "description": "谷价时发送：峰价时把消息排进队列，到 DeepSeek 空闲时段自动发送。",
+  "name": "@joythatway/dsh-offpeak-send",
+  "version": "1.0.0",
+  "description": "Off-peak sending for DeepSeek Harness: queue composer messages during peak pricing and deliver them automatically in the off-peak window. · 谷价时发送：峰价时段把消息排进队列，到 DeepSeek 空闲时段自动发回同一个会话。",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -13,11 +12,11 @@
   "files": [
     "index.js",
     "client.js",
-    "cordis.patch.yml",
     "schedule-api.js",
     "window.js",
     "holidays.js",
     "paths.js",
+    "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
@@ -38,14 +37,31 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/joythatway/dsh-offpeak-send.git"
+    "url": "git+https://github.com/joythatway/dsh-offpeak-send.git"
   },
   "keywords": [
     "deepseek",
     "harness",
     "dsh",
     "dsh-plugin",
+    "deepseek-harness",
     "off-peak",
-    "scheduling"
-  ]
+    "scheduling",
+    "queue"
+  ],
+  "author": "joythatway",
+  "homepage": "https://github.com/joythatway/dsh-offpeak-send#readme",
+  "bugs": {
+    "url": "https://github.com/joythatway/dsh-offpeak-send/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "test": "node test/window-test.mjs && node test/schedule-api-test.mjs && node test/host-test.mjs"
+  }
 }
